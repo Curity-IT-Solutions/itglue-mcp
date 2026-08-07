@@ -30,6 +30,8 @@ export {
   getCredentialsFromEnv,
   ITGlueClient,
   buildFolderPickerOptions,
+  buildUserMetricsDateFilter,
+  USER_METRIC_SORT_FIELDS,
   createDocumentWithContent,
   parseFolderReference,
   rootLevelDocumentsNote,
