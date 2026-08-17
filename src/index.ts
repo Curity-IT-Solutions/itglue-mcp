@@ -19,6 +19,10 @@ import {
   type GatewayCredentials,
   type ITGlueRegion,
 } from "./mcp-server.js";
+import { runWithServerRef, bindServerRef } from "./utils/server-ref.js";
+import { verifyS2sHeader, S2S_HEADER } from "./s2s-verify.js";
+
+const S2S_SECRET = process.env.CONDUIT_S2S_SECRET || "";
 
 // Re-export the shared factory + IT Glue client/helpers so existing consumers
 // (and tests) that import from the package entry keep working after the
@@ -29,6 +33,8 @@ export {
   getCredentialsFromEnv,
   ITGlueClient,
   buildFolderPickerOptions,
+  buildUserMetricsDateFilter,
+  USER_METRIC_SORT_FIELDS,
   createDocumentWithContent,
   parseFolderReference,
   rootLevelDocumentsNote,
@@ -40,6 +46,10 @@ export type { GatewayCredentials, ITGlueRegion } from "./mcp-server.js";
  */
 async function startStdioTransport(): Promise<void> {
   const server = createMcpServer();
+  // stdio is single-session (one process = one caller), so there is no
+  // concurrent tenant to isolate from — bind once for the process
+  // lifetime rather than per-request. See utils/server-ref.ts.
+  bindServerRef(server);
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error("IT Glue MCP server running on stdio");
@@ -73,6 +83,16 @@ async function startHttpTransport(): Promise<void> {
 
     // MCP endpoint — stateless: fresh server + transport per request
     if (url.pathname === "/mcp") {
+      if (S2S_SECRET && !verifyS2sHeader(req.headers[S2S_HEADER] as string | undefined, S2S_SECRET)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "Missing or invalid X-Gateway-S2S header: this endpoint only accepts requests signed by the gateway.",
+          })
+        );
+        return;
+      }
+
       // Only POST is supported in stateless mode
       if (req.method !== "POST") {
         res.writeHead(405, { "Content-Type": "application/json" });
@@ -128,18 +148,26 @@ async function startHttpTransport(): Promise<void> {
         server.close();
       });
 
-      server.connect(transport as unknown as Transport).then(() => {
-        transport.handleRequest(req, res);
-      }).catch((err) => {
-        console.error("MCP transport error:", err);
-        if (!res.headersSent) {
-          res.writeHead(500, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({
-            jsonrpc: "2.0",
-            error: { code: -32603, message: "Internal error" },
-            id: null,
-          }));
-        }
+      // Bind this request's server into the per-request async context
+      // (not a module-level global) so elicitation helpers resolve *this*
+      // server/transport even after await gaps, and never a concurrent
+      // request's — see utils/server-ref.ts. The whole connect/then/catch
+      // chain must stay inside this callback so the bound context survives
+      // every await gap between here and any later getServerRef() call.
+      runWithServerRef(server, () => {
+        server.connect(transport as unknown as Transport).then(() => {
+          transport.handleRequest(req, res);
+        }).catch((err) => {
+          console.error("MCP transport error:", err);
+          if (!res.headersSent) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+              jsonrpc: "2.0",
+              error: { code: -32603, message: "Internal error" },
+              id: null,
+            }));
+          }
+        });
       });
 
       return;
