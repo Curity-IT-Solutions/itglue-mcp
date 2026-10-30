@@ -21,6 +21,16 @@ import { registerPromptHandlers } from "./prompts.js";
 import { registerResourceHandlers } from "./resources.js";
 import { buildDocumentCard, DOCUMENT_CARD_META } from "./card.builder.js";
 import { applyUntrustedContentMarkers } from "./utils/untrusted-content.js";
+import {
+  curityToolDefinitions,
+  filterTools,
+  findOtpSecret,
+  mergeFlexibleAssetTraits,
+  passwordValuesAllowed,
+  stripOtpSecrets,
+  toolEnabled,
+  totp,
+} from "./curity-extensions.js";
 
 
 // IT Glue region configuration
@@ -1163,7 +1173,7 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
   return {
-    tools: [
+    tools: filterTools([
       // Organizations
       {
         name: "search_organizations",
@@ -2067,7 +2077,9 @@ export function createMcpServer(credentialOverrides?: GatewayCredentials): Serve
           required: [],
         },
       },
-    ],
+      // Curity extensions (gated by env; see curity-extensions.ts)
+      ...curityToolDefinitions,
+    ]),
   };
 });
 
@@ -2088,6 +2100,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   // touching any individual case.
   const result = await (async (): Promise<CallToolResult> => {
   const { name, arguments: args } = request.params;
+  if (!toolEnabled(name)) {
+    return {
+      content: [{ type: "text", text: `Error: tool ${name} is not enabled on this IT Glue MCP instance` }],
+      isError: true,
+    };
+  }
   const credentials = credentialOverrides
     ? sanitizeCredentials(credentialOverrides)
     : getCredentialsFromEnv();
@@ -2526,18 +2544,114 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             isError: true,
           };
         }
-        const showPassword = args?.show_password !== false;
+        // Curity: values only on the instance with ITGLUE_ALLOW_PASSWORD_VALUES=true; TOTP seeds never.
+        const valuesAllowed = passwordValuesAllowed();
+        const showPassword = valuesAllowed && args?.show_password !== false;
         const password = await client.get(`/passwords/${args.id}`, {
           show_password: showPassword,
         });
+        const safe = stripOtpSecrets(password);
+        const note = valuesAllowed
+          ? ""
+          : "Note: password values are not available on this IT Glue MCP instance (metadata only).\n\n";
         return {
           content: [
             {
               type: "text",
-              text: JSON.stringify(password, null, 2),
+              text: note + JSON.stringify(safe, null, 2),
             },
           ],
         };
+      }
+
+      case "get_password_otp": {
+        const pid = positiveInteger(args?.id);
+        if (pid === undefined) {
+          return { content: [{ type: "text", text: "Error: id must be a positive integer" }], isError: true };
+        }
+        const rec = await client.get(`/passwords/${pid}`, { show_password: true });
+        const seed = findOtpSecret(rec);
+        if (!seed) {
+          return {
+            content: [{ type: "text", text: `Password ${pid} has no one-time password (OTP) configured, or IT Glue did not return it to this key.` }],
+            isError: true,
+          };
+        }
+        const r = rec as Record<string, unknown>;
+        const { code, secondsRemaining } = totp(seed);
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({ id: pid, name: r.name, username: r.username, otp: code, seconds_remaining: secondsRemaining }, null, 2),
+          }],
+        };
+      }
+
+      case "create_document_folder": {
+        const orgId = positiveInteger(args?.organization_id);
+        const folderName = typeof args?.name === "string" ? args.name.trim() : "";
+        if (orgId === undefined || !folderName) {
+          return { content: [{ type: "text", text: "Error: organization_id and name are required" }], isError: true };
+        }
+        const attributes: Record<string, unknown> = { name: folderName, restricted: args?.restricted === true };
+        const parentId = positiveInteger(args?.parent_id);
+        if (parentId !== undefined) attributes["parent_id"] = parentId;
+        const folder = await client.post(`/organizations/${orgId}/relationships/document_folders`, {
+          data: { type: "document-folders", attributes },
+        });
+        return { content: [{ type: "text", text: JSON.stringify(folder, null, 2) }] };
+      }
+
+      case "delete_document_folder": {
+        const orgId = positiveInteger(args?.organization_id);
+        const folderId = positiveInteger(args?.folder_id);
+        if (orgId === undefined || folderId === undefined) {
+          return { content: [{ type: "text", text: "Error: organization_id and folder_id are required" }], isError: true };
+        }
+        await client.delete(`/organizations/${orgId}/relationships/document_folders`, {
+          data: [{ type: "document-folders", attributes: { id: folderId } }],
+        });
+        return { content: [{ type: "text", text: `Deleted empty document folder ${folderId}` }] };
+      }
+
+      case "create_flexible_asset": {
+        const orgId = positiveInteger(args?.organization_id);
+        const typeId = positiveInteger(args?.flexible_asset_type_id);
+        const traits = args?.traits;
+        if (orgId === undefined || typeId === undefined || !traits || typeof traits !== "object" || Array.isArray(traits)) {
+          return { content: [{ type: "text", text: "Error: organization_id, flexible_asset_type_id and traits (object) are required" }], isError: true };
+        }
+        const created = await client.post(`/flexible_assets`, {
+          data: {
+            type: "flexible-assets",
+            attributes: { "organization-id": orgId, "flexible-asset-type-id": typeId, traits },
+          },
+        });
+        return { content: [{ type: "text", text: JSON.stringify(stripOtpSecrets(created), null, 2) }] };
+      }
+
+      case "update_flexible_asset": {
+        const assetId = positiveInteger(args?.id);
+        const changes = args?.traits;
+        if (assetId === undefined || !changes || typeof changes !== "object" || Array.isArray(changes)) {
+          return { content: [{ type: "text", text: "Error: id and traits (object) are required" }], isError: true };
+        }
+        const current = (await client.get(`/flexible_assets/${assetId}`)) as Record<string, unknown>;
+        const typeId = current.flexibleAssetTypeId;
+        const fieldRes = await client.request<Record<string, unknown>>(
+          `/flexible_asset_types/${typeId}/relationships/flexible_asset_fields`, { page: { size: 1000, number: 1 } });
+        const fields = fieldRes.data
+          .map((f) => ({ nameKey: String(f.nameKey ?? ""), kind: String(f.kind ?? "") }))
+          .filter((f) => f.nameKey);
+        const merged = mergeFlexibleAssetTraits(
+          (current.traits as Record<string, unknown>) || {}, changes as Record<string, unknown>, fields);
+        if (merged.refused) {
+          return { content: [{ type: "text", text: `Error: not updated: ${merged.refused}` }], isError: true };
+        }
+        const updated = await client.patch(`/flexible_assets/${assetId}`, {
+          data: { type: "flexible-assets", attributes: { traits: merged.traits } },
+        });
+        return { content: [{ type: "text", text: JSON.stringify(stripOtpSecrets(updated), null, 2) }] };
       }
 
       // Documents

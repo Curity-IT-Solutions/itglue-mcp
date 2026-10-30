@@ -16,6 +16,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
+// Curity: these upstream tests exercise the full tool set, so run them on the admin instance
+// configuration. Default-instance gating is covered in curity-extensions.test.ts.
+process.env.ITGLUE_ADMIN_TOOLS = "true";
+process.env.ITGLUE_ALLOW_PASSWORD_VALUES = "true";
+
 // Importing from ../index pulls in the production helpers. The module guards
 // its main() bootstrap on NODE_ENV=test so this import does not start an MCP
 // server during tests.
@@ -382,7 +387,7 @@ describe("Tool Definitions", () => {
     });
   });
 
-  it("should have 31 tools total", () => {
+  it("should have 31 upstream tools listed here (Curity tools: curity-extensions.test.ts)", () => {
     expect(tools.length).toBe(31);
   });
 });
@@ -1118,7 +1123,7 @@ describe("Unknown Tool Handling", () => {
     const client = await connectClient();
     const { tools } = await client.listTools();
 
-    expect(tools.length).toBe(31);
+    expect(tools.length).toBe(36);
     // Every advertised tool must reach a real branch — not the Unknown-tool
     // default — so a rename in the ListTools block can't drift from the switch.
     for (const tool of tools) {
@@ -1676,10 +1681,10 @@ describe("Locations tools (round-trip)", () => {
     );
   });
 
-  it("exposes 31 tools total", async () => {
+  it("exposes 36 tools total", async () => {
     const client = await connectLocationsClient();
     const { tools } = await client.listTools();
-    expect(tools.length).toBe(31);
+    expect(tools.length).toBe(36);
   });
 
   it("search_locations queries /locations filtered by organization and city", async () => {
