@@ -3053,11 +3053,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
         if (softDeleteDocuments()) {
           // Curity: no permanent deletes. Rename so a human can review and remove it in IT Glue.
-          const current: any = await client.request(`/documents/${documentId}`, {});
-          const currentName: string = current?.data?.attributes?.name ?? "";
+          const current = await client.get<Record<string, any>>(`/documents/${documentId}`);
+          const currentName: string =
+            (typeof current?.name === "string" && current.name) ||
+            (typeof current?.data?.attributes?.name === "string" && current.data.attributes.name) ||
+            "";
+          if (!currentName) {
+            return {
+              content: [{ type: "text", text: `Error: could not read the name of document ${documentId}; nothing was changed.` }],
+              isError: true,
+            };
+          }
           const newName = currentName.startsWith(SOFT_DELETE_PREFIX)
             ? currentName
-            : `${SOFT_DELETE_PREFIX}${currentName || `Document ${documentId}`}`;
+            : `${SOFT_DELETE_PREFIX}${currentName}`;
           if (newName !== currentName) {
             await client.patch(`/documents/${documentId}`, {
               data: { type: "documents", attributes: { name: newName } },
