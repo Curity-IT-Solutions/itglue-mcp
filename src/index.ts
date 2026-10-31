@@ -103,7 +103,7 @@ function resolveS2sSecret(env: NodeJS.ProcessEnv = process.env): { secret: strin
     refuseStart(PLACEHOLDER_S2S_SECRET_ERROR);
   }
   if (raw) return { secret: raw, insecureDev: false };
-  if (env.MCP_ALLOW_INSECURE_DEV === "1") {
+  if (env.MCP_ALLOW_INSECURE_DEV === "1" || unsignedInternal(env)) {
     return { secret: "", insecureDev: true };
   }
   refuseStart(MISSING_S2S_SECRET_ERROR);
@@ -114,9 +114,19 @@ function resolveS2sSecret(env: NodeJS.ProcessEnv = process.env): { secret: strin
  * start and is logged. A real secret honors MCP_HTTP_HOST; unset stays
  * 0.0.0.0 so existing container deploys keep their bind.
  */
+/**
+ * Curity: Context Forge (IBM) cannot mint the conduit X-Gateway-S2S header. For deployments where
+ * this container sits on a private Docker network with no published port and only the gateway can
+ * reach it, MCP_ALLOW_UNSIGNED_INTERNAL=1 starts with an empty secret, does not enforce
+ * X-Gateway-S2S, and keeps the configured bind host. Never set it on a routable/published port.
+ */
+function unsignedInternal(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.MCP_ALLOW_UNSIGNED_INTERNAL === "1";
+}
+
 function resolveBindHost(insecureDev: boolean, env: NodeJS.ProcessEnv = process.env): string {
   const configured = (env.MCP_HTTP_HOST ?? "").trim();
-  if (!insecureDev) {
+  if (!insecureDev || unsignedInternal(env)) {
     return configured || "0.0.0.0";
   }
   if (configured === "" || isLoopbackBindHost(configured)) {
@@ -188,7 +198,11 @@ export async function startHttpTransport(): Promise<HttpServer> {
   const { secret: s2sSecret, insecureDev } = resolveS2sSecret();
   const port = parseInt(process.env.MCP_HTTP_PORT || "8080", 10);
   const host = resolveBindHost(insecureDev);
-  if (insecureDev) {
+  if (insecureDev && unsignedInternal()) {
+    console.error(
+      "NOTICE: MCP_ALLOW_UNSIGNED_INTERNAL=1, X-Gateway-S2S is not enforced. Private network only.",
+    );
+  } else if (insecureDev) {
     // Logged only after the loopback bind is accepted, so a refused
     // non-loopback host does not claim the server is starting.
     console.error(INSECURE_DEV_WARNING);

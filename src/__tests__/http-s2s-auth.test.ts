@@ -24,6 +24,7 @@ const HEADER_API_KEY = "header-api-key-ITG.do-not-log";
 const ENV_KEYS = [
   "CONDUIT_S2S_SECRET",
   "MCP_ALLOW_INSECURE_DEV",
+  "MCP_ALLOW_UNSIGNED_INTERNAL",
   "MCP_HTTP_PORT",
   "MCP_HTTP_HOST",
   "AUTH_MODE",
@@ -168,6 +169,7 @@ beforeEach(() => {
   process.env.MCP_HTTP_HOST = "127.0.0.1";
   delete process.env.CONDUIT_S2S_SECRET;
   delete process.env.MCP_ALLOW_INSECURE_DEV;
+  delete process.env.MCP_ALLOW_UNSIGNED_INTERNAL;
   delete process.env.AUTH_MODE;
   delete process.env.ITGLUE_API_KEY;
   delete process.env.ITGLUE_JWT;
@@ -241,6 +243,35 @@ describe("HTTP startup", () => {
       }
     },
   );
+
+  it("Curity: MCP_ALLOW_UNSIGNED_INTERNAL=1 starts with an empty secret and keeps a non-loopback bind", async () => {
+    process.env.MCP_ALLOW_UNSIGNED_INTERNAL = "1";
+    process.env.MCP_HTTP_HOST = "0.0.0.0";
+    const logs = captureStderr();
+    let server: Awaited<ReturnType<typeof startHttpTransport>> | undefined;
+    try {
+      server = await startHttpTransport();
+      const addr = server.address();
+      expect(typeof addr === "object" && addr ? addr.address : "").toBe("0.0.0.0");
+      expect(logs.text()).toContain("MCP_ALLOW_UNSIGNED_INTERNAL");
+    } finally {
+      logs.restore();
+      await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
+    }
+  });
+
+  it("MCP_ALLOW_UNSIGNED_INTERNAL does not bypass a known placeholder secret", async () => {
+    process.env.MCP_ALLOW_UNSIGNED_INTERNAL = "1";
+    process.env.CONDUIT_S2S_SECRET = "changeme";
+    const logs = captureStderr();
+    const exit = exitSpy();
+    try {
+      await expect(startHttpTransport()).rejects.toThrow("process.exit:1");
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      logs.restore();
+    }
+  });
 
   it("still refuses when MCP_ALLOW_INSECURE_DEV is not exactly 1", async () => {
     process.env.MCP_ALLOW_INSECURE_DEV = "true";
