@@ -49,6 +49,17 @@ describe("env gating", () => {
     expect(toolEnabled("create_document_folder", admin)).toBe(true);
     expect(toolEnabled("update_document", admin)).toBe(true);
   });
+  it("document-tools instance exposes only the four document/folder tools", () => {
+    const doc = { ITGLUE_DOCUMENT_TOOLS: "true" } as NodeJS.ProcessEnv;
+    for (const t of ["update_document", "delete_document", "create_document_folder", "delete_document_folder"]) {
+      expect(toolEnabled(t, doc)).toBe(true);
+    }
+    for (const t of ["create_flexible_asset", "update_flexible_asset", "get_password_otp"]) {
+      expect(toolEnabled(t, doc)).toBe(false);
+    }
+    const docPw = { ITGLUE_DOCUMENT_TOOLS: "true", ITGLUE_ALLOW_PASSWORD_VALUES: "true" } as NodeJS.ProcessEnv;
+    expect(toolEnabled("get_password_otp", docPw)).toBe(false);
+  });
   it("full instance exposes everything", () => {
     expect(filterTools(curityToolDefinitions, full)).toHaveLength(curityToolDefinitions.length);
     expect(toolEnabled("get_password_otp", full)).toBe(true);

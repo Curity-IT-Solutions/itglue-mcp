@@ -29,6 +29,8 @@ import {
   passwordValuesAllowed,
   stripOtpSecrets,
   toolEnabled,
+  softDeleteDocuments,
+  SOFT_DELETE_PREFIX,
   totp,
 } from "./curity-extensions.js";
 
@@ -3047,6 +3049,25 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           return {
             content: [{ type: "text", text: "Error: document_id is required and must be a positive integer" }],
             isError: true,
+          };
+        }
+        if (softDeleteDocuments()) {
+          // Curity: no permanent deletes. Rename so a human can review and remove it in IT Glue.
+          const current: any = await client.request(`/documents/${documentId}`, {});
+          const currentName: string = current?.data?.attributes?.name ?? "";
+          const newName = currentName.startsWith(SOFT_DELETE_PREFIX)
+            ? currentName
+            : `${SOFT_DELETE_PREFIX}${currentName || `Document ${documentId}`}`;
+          if (newName !== currentName) {
+            await client.patch(`/documents/${documentId}`, {
+              data: { type: "documents", attributes: { name: newName } },
+            });
+          }
+          return {
+            content: [{
+              type: "text",
+              text: `Document ${documentId} was NOT deleted. It has been renamed to "${newName}" for a human to review and delete in IT Glue.`,
+            }],
           };
         }
         // IT Glue only exposes bulk destroy for documents: DELETE /documents

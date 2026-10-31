@@ -22,6 +22,25 @@ export const ADMIN_ONLY_TOOLS = new Set([
   "get_password_otp",
 ]);
 
+/** Document and folder tools only (no flexible assets, no passwords). */
+export const DOCUMENT_TOOLS = new Set([
+  "update_document",
+  "delete_document",
+  "create_document_folder",
+  "delete_document_folder",
+]);
+
+export const SOFT_DELETE_PREFIX = "[TO BE DELETED] ";
+
+export function documentToolsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return String(env.ITGLUE_DOCUMENT_TOOLS ?? "").toLowerCase() === "true";
+}
+
+/** When true, delete_document renames the document instead of deleting it. */
+export function softDeleteDocuments(env: NodeJS.ProcessEnv = process.env): boolean {
+  return String(env.ITGLUE_SOFT_DELETE_DOCUMENTS ?? "").toLowerCase() === "true";
+}
+
 export function adminToolsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return String(env.ITGLUE_ADMIN_TOOLS ?? "").toLowerCase() === "true";
 }
@@ -32,6 +51,7 @@ export function passwordValuesAllowed(env: NodeJS.ProcessEnv = process.env): boo
 
 export function toolEnabled(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!ADMIN_ONLY_TOOLS.has(name)) return true;
+  if (DOCUMENT_TOOLS.has(name) && documentToolsEnabled(env)) return true;
   if (!adminToolsEnabled(env)) return false;
   if (name === "get_password_otp") return passwordValuesAllowed(env);
   return true;
